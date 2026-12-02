@@ -30,9 +30,10 @@
 
     <section id="tab-request" role="tabpanel" aria-labelledby="tabbtn-request" hidden>
       <h2>記事を書いてもらう</h2>
-      <p class="muted">書いてほしいこと（テーマ・自分の体験・使った技術など）を書いて保存すると、<code>data/requests/</code> に依頼が残ります。Claude Code に「data/requests の依頼を実行して」と頼んでください。</p>
+      <p class="muted">書いてほしいこと（テーマ・自分の体験・使った技術など）を書いて保存すると、<code>data/requests/</code> に依頼が残ります。保存すると、Claude Code に送る文をコピーできます。</p>
       <label>依頼の内容<textarea id="r-memo" rows="8" placeholder="例: Claude Code で PWA を作ったときに、Service Worker のキャッシュで古い画面が出続けた話。原因と直し方を書いてほしい"></textarea></label>
       <div class="row"><button id="r-save">依頼を保存</button></div>
+      <div id="r-last" class="card" hidden></div>
     </section>
 
     <section id="tab-settings" role="tabpanel" aria-labelledby="tabbtn-settings" hidden>

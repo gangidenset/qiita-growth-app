@@ -1,6 +1,6 @@
 // アプリの画面ファイルだけをキャッシュする（GitHub API の応答やトークンはキャッシュしない）。
 // app/ を配信用リポジトリに反映するたびに、CACHE の番号と domain.js の APP_VERSION を上げる。
-const CACHE = "qgt-app-v2";
+const CACHE = "qgt-app-v3";
 const SHELL = ["./", "index.html", "app.js", "domain.js", "github.js", "auth.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 
 self.addEventListener("install", (e) => {

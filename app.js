@@ -13,6 +13,7 @@ import {
   groupArticles,
   parseRepo,
   renderMarkdown,
+  claudeInstruction,
   snsAnnouncement,
   snsTooLong,
   statusLabel,
@@ -148,6 +149,7 @@ async function safely(task) {
 function render() {
   renderArticles();
   renderSettings();
+  renderLastInstruction();
 }
 
 function renderArticles() {
@@ -338,12 +340,12 @@ function askFix(a) {
   const memo = el("textarea", { rows: 6, placeholder: "例: 2つ目の手順のコマンドを Windows でも動く形にしてほしい" });
   dialog.replaceChildren(
     el("h2", { id: "dialog-title" }, "修正を依頼する"),
-    el("p", { class: "muted" }, `「${a.meta.title}」をどう直してほしいかを書いてください。保存すると data/requests/ に残ります。Claude Code に「修正依頼を反映して」と頼んでください。`),
+    el("p", { class: "muted" }, `「${a.meta.title}」をどう直してほしいかを書いてください。保存すると data/requests/ に残ります。保存したあと、Claude Code に送る文をコピーできます。`),
     el("label", {}, "直してほしいこと", memo),
     el(
       "div",
       { class: "row" },
-      el("button", { onclick: () => safely(async () => { await saveRequest({ kind: "fix", articleId: a.meta.id, memo: memo.value }); dialog.close(); }) }, "依頼を保存"),
+      el("button", { onclick: () => safely(() => saveRequest({ kind: "fix", articleId: a.meta.id, memo: memo.value })) }, "依頼を保存"),
       el("button", { class: "secondary", onclick: () => dialog.close() }, "やめる"),
     ),
   );
@@ -355,7 +357,80 @@ async function saveRequest({ kind, articleId = null, memo }) {
   const file = buildRequestFile({ kind, articleId, memo, now: new Date() });
   await state.repo.commitFiles([file], `依頼: ${file.path.split("/").pop()}（アプリ）`, state.head);
   await load();
-  notice(`依頼を保存しました（${file.path}）。Claude Code に「${file.path} の依頼を実行して」と頼んでください。`, true);
+  const text = claudeInstruction(file.path);
+  saveLastInstruction(text);
+  renderLastInstruction();
+  notice(`依頼を保存しました（${file.path}）。`, true);
+  showInstruction(text);
+}
+
+// ---------- Claude Code に送る文（コピー用） ----------
+
+const LAST_INSTRUCTION_KEY = "qgt-last-instruction";
+
+function saveLastInstruction(text) {
+  try {
+    localStorage.setItem(LAST_INSTRUCTION_KEY, text);
+  } catch {
+    // 保存できなくても、保存直後の画面からはコピーできる
+  }
+}
+
+function loadLastInstruction() {
+  try {
+    return localStorage.getItem(LAST_INSTRUCTION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notice("コピーしました。Claude Code に貼り付けて送ってください", true);
+  } catch {
+    notice("コピーできませんでした。文を長押しして選び、コピーしてください");
+  }
+}
+
+function instructionBox(text) {
+  const box = el("textarea", { rows: "2", readonly: true });
+  box.value = text;
+  box.addEventListener("focus", () => box.select());
+  return box;
+}
+
+/** 依頼を保存した直後に、Claude Code に送る文とコピーのボタンを出す */
+function showInstruction(text) {
+  const dialog = $("dialog");
+  dialog.replaceChildren(
+    el("h2", { id: "dialog-title" }, "Claude Code に送る文"),
+    el("p", { class: "muted" }, "依頼を保存しました。この文をコピーして Claude Code（claude.ai/code のこのプロジェクトのセッション）に送ると、作業が始まります。"),
+    instructionBox(text),
+    el(
+      "div",
+      { class: "row" },
+      el("button", { onclick: () => copyText(text) }, "文をコピー"),
+      el("a", { class: "button secondary", href: "https://claude.ai/code", target: "_blank", rel: "noopener noreferrer" }, "Claude Code を開く"),
+      el("button", { class: "secondary", onclick: () => dialog.close() }, "閉じる"),
+    ),
+  );
+  if (!dialog.open) dialog.showModal();
+}
+
+/** 依頼タブに、最後に保存した依頼の文を残す（ダイアログを閉じたあとでもコピーできる） */
+function renderLastInstruction() {
+  const root = $("r-last");
+  if (!root) return;
+  const text = loadLastInstruction();
+  root.replaceChildren();
+  root.hidden = !text;
+  if (!text) return;
+  root.append(
+    el("h3", {}, "最後に保存した依頼（Claude Code に送る文）"),
+    instructionBox(text),
+    el("div", { class: "row" }, el("button", { class: "secondary", onclick: () => copyText(text) }, "文をコピー")),
+  );
 }
 
 // ---------- 設定 ----------

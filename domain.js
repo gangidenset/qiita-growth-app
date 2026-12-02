@@ -2,8 +2,9 @@
 // 内容ハッシュは src/domain/hash.ts と同じ計算にする（違うと承認が一致しない）。
 
 /** app/ を配信用リポジトリに反映するたびに上げる（sw.js の CACHE も） */
-export const APP_VERSION = "2026-12-02-1";
+export const APP_VERSION = "2026-12-02-2";
 export const APP_CHANGES = [
+  "依頼を保存したら、Claude Code に送る文（「〜の依頼を実行して」）をコピーできるボタンを出す。依頼タブにも最後の依頼の文を残す",
   "公開した記事を SNS でお知らせ（X・Threads・Bluesky の投稿画面を文入りで開く・スマホの共有メニュー・文のコピー）",
   "限定共有で投稿した記事は「限定共有で投稿済み」と表示",
 ];
@@ -153,6 +154,11 @@ export function buildRequestFile({ kind, articleId = null, memo, now }) {
   if (articleId) lines.push(`article_id: ${articleId}`);
   lines.push("", text, "");
   return { path: `data/requests/${name}`, content: lines.join("\n") };
+}
+
+/** 依頼を保存したあと、Claude Code に送る文 */
+export function claudeInstruction(path) {
+  return `${path} の依頼を実行して`;
 }
 
 export function parseRepo(value) {
