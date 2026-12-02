@@ -14,6 +14,7 @@ import {
   parseRepo,
   renderMarkdown,
   claudeInstruction,
+  snsHash,
   snsAnnouncement,
   snsTooLong,
   statusLabel,
@@ -214,7 +215,27 @@ function articleDetail(a) {
     el("p", { class: "meta" }, `公開範囲: ${meta.visibility === "limited" ? "限定共有（URL を知っている人だけ）" : "公開"} ／ 更新 ${formatDate(meta.updated_at)}`),
   ];
   if (meta.qiita) {
-    parts.push(el("p", {}, el("a", { class: "button secondary", href: meta.qiita.url, target: "_blank", rel: "noopener noreferrer" }, "Qiita で開く")));
+    parts.push(
+      el(
+        "p",
+        { class: "row" },
+        el("a", { class: "button secondary", href: meta.qiita.url, target: "_blank", rel: "noopener noreferrer" }, "Qiita で開く"),
+        meta.bluesky ? el("a", { class: "button secondary", href: meta.bluesky.url, target: "_blank", rel: "noopener noreferrer" }, "Bluesky のお知らせを開く") : null,
+      ),
+    );
+  }
+  if (meta.status === "awaiting_approval" && !meta.qiita && meta.visibility === "public") {
+    parts.push(
+      a.xPost
+        ? el(
+            "div",
+            { class: "card" },
+            el("h3", {}, "Bluesky に自動で投稿するお知らせ文"),
+            el("p", { class: "muted" }, "承認すると、この文も一緒に承認したことになります。Qiita に投稿した朝に、記事の URL とハッシュタグを付けて Bluesky に自動で投稿します（Bluesky の鍵を登録しているときだけ）。直したいときは「修正を依頼する」で頼んでください。"),
+            el("div", { class: "md" }, el("p", {}, a.xPost.text), el("p", { class: "muted" }, `（記事の URL）${(a.xPost.hashtags ?? []).length ? `\n${a.xPost.hashtags.map((t) => `#${t}`).join(" ")}` : ""}`)),
+          )
+        : el("p", { class: "muted" }, "お知らせ文（x-post.json）がないので、Bluesky には自動で投稿しません。"),
+    );
   }
   parts.push(...actions(a));
   const sns = snsCard(a);
@@ -244,9 +265,17 @@ function actions(a) {
         el("button", { class: "secondary", onclick: () => askFix(a) }, "修正を依頼する"),
       ),
     );
-    out.push(el("p", { class: "muted" }, "承認すると、数分で GitHub Actions が Qiita に投稿します。承認したあとに本文が変わると、投稿は止まります。"));
+    out.push(el("p", { class: "muted" }, meta.qiita ? "承認すると、数分で GitHub Actions が Qiita の記事を更新します。承認したあとに本文が変わると、更新は止まります。" : "承認すると、毎朝8時ごろに承認した順で1日1本ずつ Qiita に投稿されます（予約投稿）。承認したあとに本文が変わると、投稿は止まります。"));
   } else if (meta.status === "approved") {
-    out.push(el("div", { class: "warn" }, "承認済みです。GitHub Actions が Qiita に投稿しています（数分）。↻ で読み込み直すと結果が出ます。10分たっても変わらないときは、GitHub の Actions タブで qiita-publish の結果を見てください。"));
+    out.push(
+      el(
+        "div",
+        { class: "warn" },
+        meta.qiita
+          ? "承認済みです。GitHub Actions が Qiita の記事を更新しています（数分）。↻ で読み込み直すと結果が出ます。10分たっても変わらないときは、GitHub の Actions タブで qiita-publish の結果を見てください。"
+          : `承認済みです。毎朝8時ごろの予約投稿で Qiita に投稿されます（順番: ${queuePosition(a)}番目。1日1本）。GitHub の定時実行は混むと遅れることがあります。`,
+      ),
+    );
   } else if (meta.status === "published") {
     if (meta.visibility === "public" && meta.qiita?.url?.includes("/private/")) {
       out.push(el("div", { class: "warn" }, "公開範囲は一般公開ですが、Qiita から返ってきた記事の URL が限定共有の形（/private/）のままです。Qiita で記事の公開範囲を確かめてください。一般公開の URL が記録されると、SNS でお知らせできるようになります。"));
@@ -317,22 +346,32 @@ function snsCard(a) {
   );
 }
 
+/** 予約投稿の順番（新しい記事のうち、承認した順で何番目か） */
+function queuePosition(a) {
+  const queue = state.articles
+    .filter((x) => x.meta.status === "approved" && !x.meta.qiita)
+    .sort((x, y) => Date.parse(x.approval?.approved_at ?? "9999") - Date.parse(y.approval?.approved_at ?? "9999"));
+  return queue.findIndex((x) => x.meta.id === a.meta.id) + 1 || "?";
+}
+
 async function approve(a) {
   const blockers = approvalBlockers(a);
   if (blockers.length > 0 || a.hash === null) return;
   const where = a.meta.visibility === "limited" ? "限定共有" : "公開";
-  if (!confirm(`「${a.meta.title}」を承認します。\n承認すると、数分で Qiita に${where}で${a.meta.qiita ? "更新" : "投稿"}されます。よいですか？`)) return;
+  const when = a.meta.qiita ? "数分で" : "毎朝8時ごろの予約投稿（1日1本・承認した順）で";
+  if (!confirm(`「${a.meta.title}」を承認します。\n承認すると、${when} Qiita に${where}で${a.meta.qiita ? "更新" : "投稿"}されます。よいですか？`)) return;
   const files = buildApprovalFiles({
     meta: a.meta,
     hash: a.hash,
     approver: loadSettings().approver,
     now: new Date(),
     previousApproval: a.approval,
+    snsSha256: a.xPost ? await snsHash({ text: a.xPost.text, hashtags: a.xPost.hashtags ?? [] }) : null,
   });
   // 読み込んだ時点（state.head）から変わっていたら失敗する＝見た本文と承認する本文が同じになる
   await state.repo.commitFiles(files, `承認: ${a.meta.id}（アプリ）`, state.head);
   await load();
-  notice("承認しました。数分で Qiita に投稿されます。", true);
+  notice(a.meta.qiita ? "承認しました。数分で Qiita の記事が更新されます。" : "承認しました。毎朝8時ごろの予約投稿で Qiita に投稿されます（1日1本・承認した順）。", true);
 }
 
 function askFix(a) {

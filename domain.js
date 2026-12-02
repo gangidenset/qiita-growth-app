@@ -2,8 +2,10 @@
 // 内容ハッシュは src/domain/hash.ts と同じ計算にする（違うと承認が一致しない）。
 
 /** app/ を配信用リポジトリに反映するたびに上げる（sw.js の CACHE も） */
-export const APP_VERSION = "2026-12-02-2";
+export const APP_VERSION = "2026-12-03-2";
 export const APP_CHANGES = [
+  "Bluesky への自動のお知らせ: 承認の画面にお知らせ文を出し、承認すると文も一緒に承認。投稿の朝に Bluesky にも自動で投稿（投稿済みならリンクを表示）",
+  "予約投稿: 承認した記事は毎朝8時ごろに1日1本ずつ投稿（投稿済みの記事の修正はすぐ更新）。順番を表示",
   "依頼を保存したら、Claude Code に送る文（「〜の依頼を実行して」）をコピーできるボタンを出す。依頼タブにも最後の依頼の文を残す",
   "公開した記事を SNS でお知らせ（X・Threads・Bluesky の投稿画面を文入りで開く・スマホの共有メニュー・文のコピー）",
   "限定共有で投稿した記事は「限定共有で投稿済み」と表示",
@@ -22,10 +24,18 @@ export function canonicalContent({ title, tags, visibility, body }) {
   return JSON.stringify({ v: 1, title: normalizeText(title), tags: [...tags], visibility, body: normalizeText(body) });
 }
 
-export async function contentHash(content) {
-  const bytes = new TextEncoder().encode(canonicalContent(content));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function contentHash(content) {
+  return sha256Hex(canonicalContent(content));
+}
+
+/** SNS のお知らせ文（x-post.json）のハッシュ。src/domain/hash.ts の snsHash と同じ。承認記録の sns_sha256 に入れる */
+export async function snsHash({ text, hashtags }) {
+  return sha256Hex(JSON.stringify({ v: 1, text: normalizeText(text).trim(), hashtags: [...hashtags] }));
 }
 
 /** 本文のローカル画像（コードブロックの中は除く）。src/domain/hash.ts の localImageRefs と同じ */
@@ -77,7 +87,7 @@ export const STATUS_LABELS = {
   qa: "品質チェック中",
   needs_revision: "修正中",
   awaiting_approval: "承認待ち",
-  approved: "Qiita に投稿中",
+  approved: "投稿待ち（毎朝8時ごろ）",
   published: "公開済み",
   archived: "中止",
 };
@@ -85,7 +95,7 @@ export const STATUS_LABELS = {
 /** 一覧の並び（上ほどオーナーの出番） */
 export const GROUPS = [
   { key: "awaiting", title: "承認待ち（あなたの出番）", states: ["awaiting_approval"] },
-  { key: "posting", title: "Qiita に投稿中", states: ["approved"] },
+  { key: "posting", title: "投稿待ち（毎朝8時ごろに1日1本）", states: ["approved"] },
   { key: "working", title: "AI が作業中", states: ["idea", "researching", "planning", "drafting", "qa", "needs_revision"] },
   { key: "published", title: "公開済み", states: ["published"] },
   { key: "archived", title: "中止", states: ["archived"] },
@@ -123,7 +133,7 @@ export function approvalBlockers({ meta, body, qa }) {
  * 承認の書き込み内容（承認記録と、状態を approved にした meta.json）。1回のコミットで書く
  * @returns {{ path: string, content: string }[]}
  */
-export function buildApprovalFiles({ meta, hash, approver, now, previousApproval }) {
+export function buildApprovalFiles({ meta, hash, approver, now, previousApproval, snsSha256 = null }) {
   const at = toZonedIso(now);
   const approval = {
     article_id: meta.id,
@@ -131,6 +141,8 @@ export function buildApprovalFiles({ meta, hash, approver, now, previousApproval
     approved_at: at,
     approved_by: approver || "owner",
     note: previousApproval ? "再承認（アプリ）" : "アプリで承認",
+    // お知らせ文も承認した印（Bluesky への自動投稿は、この文と同じときだけ）
+    ...(snsSha256 ? { sns_sha256: snsSha256 } : {}),
   };
   const nextMeta = {
     ...meta,

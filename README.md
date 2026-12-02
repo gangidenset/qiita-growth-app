@@ -1,15 +1,16 @@
 # Qiita Growth アプリ（スマホ用 PWA）
 
-スマホ・PC から、記事の確認（プレビュー・品質チェック）・承認・依頼ができるアプリ。承認すると GitHub Actions が Qiita に自動で投稿する。
+スマホ・PC から、記事の確認（プレビュー・品質チェック）・承認・依頼ができるアプリ。承認すると GitHub Actions が Qiita に自動で投稿する（新しい記事は毎朝8時ごろに1日1本ずつ予約投稿。投稿済みの記事の修正はすぐ更新）。
 画面はビルド不要の HTML / CSS / JavaScript、ログインの中継だけサーバー側の処理（`functions/api/`）を使う。
 置き場所は Cloudflare Workers（2026-11-23 に Netlify の無料枠を使い切ったため。note 版は Netlify のまま）。入口は `worker.js`、設定は `wrangler.jsonc`、公開しないファイルは `.assetsignore`。Cloudflare Pages に置いても動く（`functions/` と `_headers` を使う）。
 
 ## できること
-- 記事タブ: 「承認待ち」「Qiita に投稿中」「AI が作業中」「公開済み」に分けて一覧。開くと本文のプレビューと品質チェックの結果
+- 記事タブ: 「承認待ち」「投稿待ち（毎朝8時ごろ）」「AI が作業中」「公開済み」に分けて一覧。開くと本文のプレビューと品質チェックの結果
 - 承認: 「承認して Qiita に投稿」→ `data/approvals/<記事ID>.json` と meta.json（approved）を1回のコミットで書く → GitHub Actions が投稿
 - 修正を依頼: `data/requests/fix-<記事ID>-<日時>.txt`
 - SNS で公開をお知らせ（2026-12-02〜）: 一般公開で投稿済みの記事を開くと、X・Threads・Bluesky の投稿画面を文入りで開くボタン、スマホの共有メニュー（LINE など）、文のコピーが出る。文は `data/articles/<記事ID>/x-post.json`（なければタイトルから作る）。開くだけで、投稿ボタンを押すのはオーナー。限定共有の記事には出さない
 - 限定共有で投稿した記事は「限定共有で投稿済み」と表示
+- Bluesky への自動のお知らせ（2026-12-03〜）: 承認待ちの記事の画面に「Bluesky に自動で投稿するお知らせ文」を出す。承認するとお知らせ文のハッシュも承認記録に入り、Qiita に投稿した朝に Bluesky にも自動で投稿される（docs/setup-bluesky.md）。投稿済みなら「Bluesky のお知らせを開く」ボタン
 - 依頼タブ: 書いてほしい記事を `data/requests/write-<日時>.txt` に保存
 - Qiita のトークンはアプリに入れない（GitHub の Secrets だけ）
 
