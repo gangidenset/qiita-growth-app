@@ -2,8 +2,11 @@
 // 内容ハッシュは src/domain/hash.ts と同じ計算にする（違うと承認が一致しない）。
 
 /** app/ を配信用リポジトリに反映するたびに上げる（sw.js の CACHE も） */
-export const APP_VERSION = "2026-11-23-1";
-export const APP_CHANGES = ["最初の版: 記事の一覧・プレビュー・承認（承認すると Qiita に自動で投稿）・依頼"];
+export const APP_VERSION = "2026-12-02-1";
+export const APP_CHANGES = [
+  "公開した記事を SNS でお知らせ（X・Threads・Bluesky の投稿画面を文入りで開く・スマホの共有メニュー・文のコピー）",
+  "限定共有で投稿した記事は「限定共有で投稿済み」と表示",
+];
 
 export const DEFAULT_REPO = "gangidenset/qiita-growth-team";
 
@@ -317,3 +320,64 @@ export function renderMarkdown(markdown) {
   flush();
   return out.join("\n");
 }
+
+// ---------- SNS での公開のお知らせ（投稿画面を下書き入りで開くだけ。投稿するのはオーナー自身） ----------
+
+/** Qiita の限定共有の記事の URL か（https://qiita.com/<ユーザー>/private/<ID>） */
+export function isLimitedQiitaUrl(url) {
+  return /\/private\//.test(url ?? "");
+}
+
+/** 一覧・記事の画面に出す状態の名前。限定共有で投稿した記事は「公開済み」と区別する */
+export function statusLabel(meta) {
+  if (meta.status === "published" && isLimitedQiitaUrl(meta.qiita?.url)) return "限定共有で投稿済み";
+  return STATUS_LABELS[meta.status] ?? meta.status;
+}
+
+export const X_MAX_WEIGHTED = 280;
+export const THREADS_MAX = 500;
+export const BLUESKY_MAX = 300;
+const X_URL_LENGTH = 23;
+const X_URL_RE = /https?:\/\/\S+/g;
+const isLightChar = (cp) => cp <= 0x10ff || (cp >= 0x2000 && cp <= 0x200d) || (cp >= 0x2010 && cp <= 0x201f) || (cp >= 0x2032 && cp <= 0x2037);
+
+/** X の数え方での文字数（日本語は1文字2、URL は23） */
+export function xWeightedLength(text) {
+  let n = 0;
+  const rest = text.replace(X_URL_RE, () => {
+    n += X_URL_LENGTH;
+    return "";
+  });
+  for (const ch of rest) n += isLightChar(ch.codePointAt(0)) ? 1 : 2;
+  return n;
+}
+
+/** 見た目の文字数（絵文字や結合文字も1文字。Threads・Bluesky の数え方に近い） */
+export function graphemeLength(text) {
+  if (typeof Intl !== "undefined" && Intl.Segmenter) return [...new Intl.Segmenter("ja", { granularity: "grapheme" }).segment(text)].length;
+  return [...text].length;
+}
+
+/** 長すぎる SNS の名前（空なら全部収まる） */
+export function snsTooLong(text) {
+  const out = [];
+  if (xWeightedLength(text) > X_MAX_WEIGHTED) out.push("X");
+  if (graphemeLength(text) > THREADS_MAX) out.push("Threads");
+  if (graphemeLength(text) > BLUESKY_MAX) out.push("Bluesky");
+  return out;
+}
+
+/**
+ * 公開のお知らせの文（本文・URL・ハッシュタグ）。x-post.json がなければタイトルから作る。
+ * 一般公開で Qiita に投稿済みの記事だけ。投稿前・限定共有の記事は null（URL を広めない）
+ */
+export function snsAnnouncement({ meta, xPost }) {
+  if (meta.status !== "published" || !meta.qiita?.url || isLimitedQiitaUrl(meta.qiita.url)) return null;
+  const text = (xPost?.text ?? `Qiita に記事を書きました。\n「${meta.title}」`).trim();
+  const tags = (xPost?.hashtags ?? []).map((t) => `#${t}`).join(" ");
+  return [text, "", meta.qiita.url, ...(tags ? [tags] : [])].join("\n");
+}
+
+export const xIntentUrl = (text) => `https://x.com/intent/post?text=${encodeURIComponent(text)}`;
+export const threadsIntentUrl = (text) => `https://www.threads.net/intent/post?text=${encodeURIComponent(text)}`;
+export const blueskyIntentUrl = (text) => `https://bsky.app/intent/compose?text=${encodeURIComponent(text)}`;

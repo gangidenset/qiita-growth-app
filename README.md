@@ -8,6 +8,8 @@
 - 記事タブ: 「承認待ち」「Qiita に投稿中」「AI が作業中」「公開済み」に分けて一覧。開くと本文のプレビューと品質チェックの結果
 - 承認: 「承認して Qiita に投稿」→ `data/approvals/<記事ID>.json` と meta.json（approved）を1回のコミットで書く → GitHub Actions が投稿
 - 修正を依頼: `data/requests/fix-<記事ID>-<日時>.txt`
+- SNS で公開をお知らせ（2026-12-02〜）: 一般公開で投稿済みの記事を開くと、X・Threads・Bluesky の投稿画面を文入りで開くボタン、スマホの共有メニュー（LINE など）、文のコピーが出る。文は `data/articles/<記事ID>/x-post.json`（なければタイトルから作る）。開くだけで、投稿ボタンを押すのはオーナー。限定共有の記事には出さない
+- 限定共有で投稿した記事は「限定共有で投稿済み」と表示
 - 依頼タブ: 書いてほしい記事を `data/requests/write-<日時>.txt` に保存
 - Qiita のトークンはアプリに入れない（GitHub の Secrets だけ）
 

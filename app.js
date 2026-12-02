@@ -4,7 +4,6 @@ import {
   APP_CHANGES,
   APP_VERSION,
   DEFAULT_REPO,
-  STATUS_LABELS,
   approvalBlockers,
   articleIdsFromTree,
   buildApprovalFiles,
@@ -14,6 +13,15 @@ import {
   groupArticles,
   parseRepo,
   renderMarkdown,
+  snsAnnouncement,
+  snsTooLong,
+  statusLabel,
+  xWeightedLength,
+  graphemeLength,
+  X_MAX_WEIGHTED,
+  xIntentUrl,
+  threadsIntentUrl,
+  blueskyIntentUrl,
 } from "./domain.js";
 import { GitHubRepo } from "./github.js";
 
@@ -68,8 +76,8 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-function badge(status) {
-  return el("span", { class: `badge ${status}` }, STATUS_LABELS[status] ?? status);
+function badge(meta) {
+  return el("span", { class: `badge ${meta.status}` }, statusLabel(meta));
 }
 
 function showTab(name) {
@@ -107,14 +115,15 @@ async function load() {
   const articles = await Promise.all(
     ids.map(async (id) => {
       const base = `data/articles/${id}`;
-      const [meta, body, qa, approval] = await Promise.all([
+      const [meta, body, qa, approval, xPost] = await Promise.all([
         repo.treeJson(tree, `${base}/meta.json`),
         repo.treeText(tree, `${base}/article.md`),
         repo.treeJson(tree, `${base}/qa.json`).catch(() => null),
         repo.treeJson(tree, `data/approvals/${id}.json`).catch(() => null),
+        repo.treeJson(tree, `${base}/x-post.json`).catch(() => null),
       ]);
       const hash = body === null ? null : await contentHash({ title: meta.title, tags: meta.tags ?? [], visibility: meta.visibility ?? "public", body });
-      return { meta, body, qa, approval, hash };
+      return { meta, body, qa, approval, xPost, hash };
     }),
   );
   Object.assign(state, { repo, head, articles });
@@ -162,7 +171,7 @@ function renderArticles() {
           "button",
           { class: `card${group.key === "awaiting" ? " awaiting" : ""}`, onclick: () => openArticle(a.meta.id) },
           el("div", { class: "title" }, a.meta.title),
-          el("div", {}, badge(a.meta.status), ...(a.meta.tags ?? []).map((t) => el("span", { class: "badge tag" }, t))),
+          el("div", {}, badge(a.meta), ...(a.meta.tags ?? []).map((t) => el("span", { class: "badge tag" }, t))),
           el("div", { class: "meta" }, `更新 ${formatDate(a.meta.updated_at)}${a.meta.visibility === "limited" ? " ・限定共有" : ""}`),
         ),
       );
@@ -199,13 +208,15 @@ function articleDetail(a) {
   const parts = [
     el("button", { class: "secondary back", onclick: () => openArticle(null) }, "← 一覧へ"),
     el("h2", {}, meta.title),
-    el("div", {}, badge(meta.status), ...(meta.tags ?? []).map((t) => el("span", { class: "badge tag" }, t))),
+    el("div", {}, badge(meta), ...(meta.tags ?? []).map((t) => el("span", { class: "badge tag" }, t))),
     el("p", { class: "meta" }, `公開範囲: ${meta.visibility === "limited" ? "限定共有（URL を知っている人だけ）" : "公開"} ／ 更新 ${formatDate(meta.updated_at)}`),
   ];
   if (meta.qiita) {
     parts.push(el("p", {}, el("a", { class: "button secondary", href: meta.qiita.url, target: "_blank", rel: "noopener noreferrer" }, "Qiita で開く")));
   }
   parts.push(...actions(a));
+  const sns = snsCard(a);
+  if (sns) parts.push(sns);
   parts.push(qaSection(a.qa));
   parts.push(el("h3", {}, "本文のプレビュー"));
   parts.push(
@@ -235,10 +246,73 @@ function actions(a) {
   } else if (meta.status === "approved") {
     out.push(el("div", { class: "warn" }, "承認済みです。GitHub Actions が Qiita に投稿しています（数分）。↻ で読み込み直すと結果が出ます。10分たっても変わらないときは、GitHub の Actions タブで qiita-publish の結果を見てください。"));
   } else if (meta.status === "published") {
+    if (meta.visibility === "public" && meta.qiita?.url?.includes("/private/")) {
+      out.push(el("div", { class: "warn" }, "公開範囲は一般公開ですが、Qiita から返ってきた記事の URL が限定共有の形（/private/）のままです。Qiita で記事の公開範囲を確かめてください。一般公開の URL が記録されると、SNS でお知らせできるようになります。"));
+    }
     out.push(el("div", { class: "row" }, el("button", { class: "secondary", onclick: () => askFix(a) }, "修正を依頼する")));
     out.push(el("p", { class: "muted" }, "直した記事を承認し直すと、同じ Qiita の記事が更新されます。"));
   }
   return out;
+}
+
+/** 一般公開で投稿した記事を SNS でお知らせする（各 SNS の投稿画面を文入りで開くだけ。投稿するのはオーナー自身） */
+function snsCard(a) {
+  const full = snsAnnouncement({ meta: a.meta, xPost: a.xPost });
+  if (!full) {
+    if (a.meta.status === "published" && a.meta.qiita) {
+      return el("p", { class: "muted" }, "限定共有の記事なので、SNS でのお知らせは出していません（URL を知っている人だけが読めます）。一般公開にしたいときは「修正を依頼する」で頼んでください。");
+    }
+    return null;
+  }
+  const box = el("textarea", { rows: "6" });
+  box.value = full;
+  const count = el("div", { class: "meta" });
+  const update = () => {
+    const long = snsTooLong(box.value);
+    count.textContent = `X ${xWeightedLength(box.value)} / ${X_MAX_WEIGHTED}（日本語は1文字2、URL は23）・ Threads・Bluesky ${graphemeLength(box.value)}文字（上限 500・300）${long.length > 0 ? ` ← ${long.join("・")} には長すぎます。少し削ってください` : ""}`;
+  };
+  box.addEventListener("input", update);
+  update();
+  const open = (url) => window.open(url, "_blank", "noopener");
+  const canShare = typeof navigator.share === "function";
+  const share = async () => {
+    try {
+      await navigator.share({ text: box.value });
+    } catch (e) {
+      if (e?.name !== "AbortError") notice(`共有できませんでした: ${e instanceof Error ? e.message : e}`);
+    }
+  };
+  const copyText = async () => {
+    try {
+      await navigator.clipboard.writeText(box.value);
+      notice("お知らせの文をコピーしました", true);
+    } catch {
+      box.select();
+      notice("コピーできませんでした。文を長押しして選び、コピーしてください");
+    }
+  };
+  return el(
+    "div",
+    { class: "card" },
+    el("h3", {}, "SNS で公開をお知らせする"),
+    el("p", { class: "muted" }, a.xPost ? "Claude Code が用意した文です。直してから開いても大丈夫です。" : "記事のタイトルから作った文です。直してから開いても大丈夫です。"),
+    box,
+    count,
+    el(
+      "div",
+      { class: "row" },
+      el("button", { onclick: () => open(xIntentUrl(box.value)) }, "X で投稿"),
+      el("button", { onclick: () => open(threadsIntentUrl(box.value)) }, "Threads で投稿"),
+      el("button", { onclick: () => open(blueskyIntentUrl(box.value)) }, "Bluesky で投稿"),
+    ),
+    el(
+      "div",
+      { class: "row" },
+      canShare ? el("button", { class: "secondary", onclick: share }, "ほかのアプリで共有") : null,
+      el("button", { class: "secondary", onclick: copyText }, "文をコピー"),
+    ),
+    el("p", { class: "muted" }, `どのボタンも、その SNS の画面に文が入った状態で開くだけです。内容を見て投稿ボタンを押すと投稿されます（押さなければ投稿されません）。ログインしていないときは、先にログインしてください。${canShare ? "「ほかのアプリで共有」は、スマホの共有メニューから LINE などに渡せます。" : ""}`),
+  );
 }
 
 async function approve(a) {
