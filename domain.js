@@ -2,8 +2,9 @@
 // 内容ハッシュは src/domain/hash.ts と同じ計算にする（違うと承認が一致しない）。
 
 /** app/ を配信用リポジトリに反映するたびに上げる（sw.js の CACHE も） */
-export const APP_VERSION = "2026-12-03-2";
+export const APP_VERSION = "2026-12-05-1";
 export const APP_CHANGES = [
+  "新しい記事の承認を「承認してすぐ投稿」と「承認して予約投稿（毎朝8時ごろ）」から選べる。予約の順番待ちの記事には「今すぐ投稿する」ボタン",
   "Bluesky への自動のお知らせ: 承認の画面にお知らせ文を出し、承認すると文も一緒に承認。投稿の朝に Bluesky にも自動で投稿（投稿済みならリンクを表示）",
   "予約投稿: 承認した記事は毎朝8時ごろに1日1本ずつ投稿（投稿済みの記事の修正はすぐ更新）。順番を表示",
   "依頼を保存したら、Claude Code に送る文（「〜の依頼を実行して」）をコピーできるボタンを出す。依頼タブにも最後の依頼の文を残す",
@@ -133,7 +134,7 @@ export function approvalBlockers({ meta, body, qa }) {
  * 承認の書き込み内容（承認記録と、状態を approved にした meta.json）。1回のコミットで書く
  * @returns {{ path: string, content: string }[]}
  */
-export function buildApprovalFiles({ meta, hash, approver, now, previousApproval, snsSha256 = null }) {
+export function buildApprovalFiles({ meta, hash, approver, now, previousApproval, snsSha256 = null, publishMode = "scheduled" }) {
   const at = toZonedIso(now);
   const approval = {
     article_id: meta.id,
@@ -143,6 +144,8 @@ export function buildApprovalFiles({ meta, hash, approver, now, previousApproval
     note: previousApproval ? "再承認（アプリ）" : "アプリで承認",
     // お知らせ文も承認した印（Bluesky への自動投稿は、この文と同じときだけ）
     ...(snsSha256 ? { sns_sha256: snsSha256 } : {}),
+    // 新しい記事を「すぐ投稿」か「毎朝の予約投稿」か（投稿済みの記事の更新はいつもすぐ）
+    publish_mode: publishMode === "now" ? "now" : "scheduled",
   };
   const nextMeta = {
     ...meta,
@@ -154,6 +157,17 @@ export function buildApprovalFiles({ meta, hash, approver, now, previousApproval
     { path: `data/approvals/${meta.id}.json`, content: `${JSON.stringify(approval, null, 2)}\n` },
     { path: `data/articles/${meta.id}/meta.json`, content: `${JSON.stringify(nextMeta, null, 2)}\n` },
   ];
+}
+
+/**
+ * 承認済み（予約投稿の順番待ち）の記事を「今すぐ投稿する」に切り替える書き込み。
+ * 承認したハッシュはそのまま（中身は変えない）で、publish_mode だけを now にする。
+ * data/approvals/ が main に入ると GitHub Actions がすぐ動き、この記事を投稿する
+ */
+export function buildPublishNowFiles({ approval, now }) {
+  if (!approval) throw new Error("承認記録が見つかりません。↻ で読み込み直してください");
+  const next = { ...approval, publish_mode: "now", note: `${approval.note ? `${approval.note}／` : ""}今すぐ投稿（アプリ、${toZonedIso(now)}）` };
+  return [{ path: `data/approvals/${approval.article_id}.json`, content: `${JSON.stringify(next, null, 2)}\n` }];
 }
 
 /** Claude Code への依頼（data/requests/）。write = 記事を書いてほしい、fix = 記事を直してほしい */

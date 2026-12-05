@@ -15,6 +15,7 @@ import {
   renderMarkdown,
   claudeInstruction,
   snsHash,
+  buildPublishNowFiles,
   snsAnnouncement,
   snsTooLong,
   statusLabel,
@@ -261,11 +262,24 @@ function actions(a) {
       el(
         "div",
         { class: "row" },
-        el("button", { disabled: blockers.length > 0, onclick: () => safely(() => approve(a)) }, meta.qiita ? "承認して Qiita の記事を更新" : "承認して Qiita に投稿"),
+        ...(meta.qiita
+          ? [el("button", { disabled: blockers.length > 0, onclick: () => safely(() => approve(a, "now")) }, "承認して Qiita の記事を更新")]
+          : [
+              el("button", { disabled: blockers.length > 0, onclick: () => safely(() => approve(a, "now")) }, "承認してすぐ投稿"),
+              el("button", { disabled: blockers.length > 0, onclick: () => safely(() => approve(a, "scheduled")) }, "承認して予約投稿（毎朝8時ごろ）"),
+            ]),
         el("button", { class: "secondary", onclick: () => askFix(a) }, "修正を依頼する"),
       ),
     );
-    out.push(el("p", { class: "muted" }, meta.qiita ? "承認すると、数分で GitHub Actions が Qiita の記事を更新します。承認したあとに本文が変わると、更新は止まります。" : "承認すると、毎朝8時ごろに承認した順で1日1本ずつ Qiita に投稿されます（予約投稿）。承認したあとに本文が変わると、投稿は止まります。"));
+    out.push(
+      el(
+        "p",
+        { class: "muted" },
+        meta.qiita
+          ? "承認すると、数分で GitHub Actions が Qiita の記事を更新します。承認したあとに本文が変わると、更新は止まります。"
+          : "「すぐ投稿」は数分で Qiita に投稿します（1日の本数の上限なし）。「予約投稿」は毎朝8時ごろに承認した順で1日1本ずつ投稿します（GitHub の定時実行は遅れたり飛ばされたりすることがあります。そのときは承認済みの画面の「今すぐ投稿する」で出せます）。承認したあとに本文が変わると、投稿は止まります。",
+      ),
+    );
   } else if (meta.status === "approved") {
     out.push(
       el(
@@ -273,9 +287,14 @@ function actions(a) {
         { class: "warn" },
         meta.qiita
           ? "承認済みです。GitHub Actions が Qiita の記事を更新しています（数分）。↻ で読み込み直すと結果が出ます。10分たっても変わらないときは、GitHub の Actions タブで qiita-publish の結果を見てください。"
-          : `承認済みです。毎朝8時ごろの予約投稿で Qiita に投稿されます（順番: ${queuePosition(a)}番目。1日1本）。GitHub の定時実行は混むと遅れることがあります。`,
+          : a.approval?.publish_mode === "now"
+            ? "承認済みです（すぐ投稿）。GitHub Actions が Qiita に投稿しています（数分）。↻ で読み込み直すと結果が出ます。10分たっても変わらないときは、GitHub の Actions タブで qiita-publish の結果を見てください。"
+            : `承認済みです。毎朝8時ごろの予約投稿で Qiita に投稿されます（順番: ${queuePosition(a)}番目。1日1本）。GitHub の定時実行は遅れたり飛ばされたりすることがあります。`,
       ),
     );
+    if (!meta.qiita && a.approval?.publish_mode !== "now") {
+      out.push(el("div", { class: "row" }, el("button", { onclick: () => safely(() => publishNow(a)) }, "今すぐ投稿する")));
+    }
   } else if (meta.status === "published") {
     if (meta.visibility === "public" && meta.qiita?.url?.includes("/private/")) {
       out.push(el("div", { class: "warn" }, "公開範囲は一般公開ですが、Qiita から返ってきた記事の URL が限定共有の形（/private/）のままです。Qiita で記事の公開範囲を確かめてください。一般公開の URL が記録されると、SNS でお知らせできるようになります。"));
@@ -354,11 +373,21 @@ function queuePosition(a) {
   return queue.findIndex((x) => x.meta.id === a.meta.id) + 1 || "?";
 }
 
-async function approve(a) {
+/** 予約投稿の順番待ちの記事を、今すぐ投稿する（承認した中身は変えず、投稿のタイミングだけを変える） */
+async function publishNow(a) {
+  const where = a.meta.visibility === "limited" ? "限定共有" : "公開";
+  if (!confirm(`「${a.meta.title}」を今すぐ Qiita に${where}で投稿します（数分）。予約の順番を待たずに出します。よいですか？`)) return;
+  const files = buildPublishNowFiles({ approval: a.approval, now: new Date() });
+  await state.repo.commitFiles(files, `今すぐ投稿: ${a.meta.id}（アプリ）`, state.head);
+  await load();
+  notice("今すぐ投稿にしました。数分で Qiita に投稿されます。↻ で読み込み直すと結果が出ます。", true);
+}
+
+async function approve(a, publishMode = "scheduled") {
   const blockers = approvalBlockers(a);
   if (blockers.length > 0 || a.hash === null) return;
   const where = a.meta.visibility === "limited" ? "限定共有" : "公開";
-  const when = a.meta.qiita ? "数分で" : "毎朝8時ごろの予約投稿（1日1本・承認した順）で";
+  const when = a.meta.qiita || publishMode === "now" ? "数分で" : "毎朝8時ごろの予約投稿（1日1本・承認した順）で";
   if (!confirm(`「${a.meta.title}」を承認します。\n承認すると、${when} Qiita に${where}で${a.meta.qiita ? "更新" : "投稿"}されます。よいですか？`)) return;
   const files = buildApprovalFiles({
     meta: a.meta,
@@ -367,11 +396,19 @@ async function approve(a) {
     now: new Date(),
     previousApproval: a.approval,
     snsSha256: a.xPost ? await snsHash({ text: a.xPost.text, hashtags: a.xPost.hashtags ?? [] }) : null,
+    publishMode: a.meta.qiita ? "now" : publishMode,
   });
   // 読み込んだ時点（state.head）から変わっていたら失敗する＝見た本文と承認する本文が同じになる
   await state.repo.commitFiles(files, `承認: ${a.meta.id}（アプリ）`, state.head);
   await load();
-  notice(a.meta.qiita ? "承認しました。数分で Qiita の記事が更新されます。" : "承認しました。毎朝8時ごろの予約投稿で Qiita に投稿されます（1日1本・承認した順）。", true);
+  notice(
+    a.meta.qiita
+      ? "承認しました。数分で Qiita の記事が更新されます。"
+      : publishMode === "now"
+        ? "承認しました。数分で Qiita に投稿されます。↻ で読み込み直すと結果が出ます。"
+        : "承認しました。毎朝8時ごろの予約投稿で Qiita に投稿されます（1日1本・承認した順）。",
+    true,
+  );
 }
 
 function askFix(a) {
